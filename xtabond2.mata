@@ -1,5 +1,5 @@
-*! xtabond2 3.7.2 9 February 2025
-// Copyright (C) 2005-25 David Roodman. May be distributed free.
+*! xtabond2 3.7.3 26 December 2026
+// Copyright (C) 2005-26 David Roodman. May be distributed free.
 
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -170,9 +170,11 @@ real scalar xtabond2_mata() {
 	SystemHeight = (SystemGMM + 1) * NT
 	(Y0 = touse = J(NT, 1, .))[Fill] = st_data(., VarlistNames[1], idSampleName)
 	touse[Fill] = touseVar
-	if (weights) (wt0 = J(NT, 1, .))[Fill] = wtvar
+	if (weights) {
+    (wt0 = J(NT, 1, 0))[Fill] = wtvar
+    _editmissing(wt0, 0)
+  }
 	if (svmat) (ideqt = J(NT, 3, 0))[Fill,(1,3)] = idVar, tVar0
-
 	if (cols(VarlistNames) > 1) {
 		tmp = st_data(., Xnames = VarlistNames[|2 \ .|], idSampleName)
 		(X0 = J(NT, cols(tmp), .))[Fill, .] = tmp
@@ -291,7 +293,7 @@ real scalar xtabond2_mata() {
 	r2 = Nnottouse
 	for (r = SystemHeight; r; r--) if (touse[r] == 0) nottouse[r2--] = r
 	Y = Y :* touse
-	if (weights) wt = wt :/ touse
+	if (weights) wt = wt :* touse
 	if (svmat) ideqt = ideqt :/ touse
 	for (i=rows(clusts); i; i--) clusts[i].ID = clusts[i].ID :* touse
 	X[nottouse,] = J(Nnottouse, cols(X), 0)
@@ -315,6 +317,7 @@ real scalar xtabond2_mata() {
 	
   NObsEff = NObs = sum(tmp = colshape(touse[|SystemHeight-NT+1 \ .|], T))
 	NGroups = sum(rowmax(tmp))
+	TiMinMax = minmax(rowsum(tmp))
 
 	if (weights) {
 		wttot = sum(_wt = wt[|SystemHeight-NT+1 \ .|]) // holds weight sum first for "main" eq, then for eq used to compute sig2
@@ -365,7 +368,6 @@ real scalar xtabond2_mata() {
 		printf("{err}No observations.\n")
 		return(2000)
 	}
-	TiMinMax = minmax(rowsum(tmp))
 
 	if (SystemGMM) { // reorder rows by t, equation rather than equation, t
 		X = X[SortByIDEq,]
@@ -1106,14 +1108,14 @@ void _ARTests	(real scalar arlevels, real scalar artests, real scalar onestepnon
 	real matrix H, psit, psiw, sum_wwli, Subscripts, tmp
 	pointer (real matrix) pX
 	real scalar lag, wHw, i
-	
+
 	if (onestepnonrobust) {
 		H = _H(arlevels? 1 : h, 0, 0, 0, T) * sig2
-		psit = _H(h, 0, orthogonal, 0, T) * sig2 //psi'
+		psit = _H(h, 0, orthogonal, 0, T) * sig2  // psi'
 		if (SystemGMM) psit = arlevels? J(T, T, 0), psit : psit, J(T, T, 0)
 	}
 	touse2 = colshape(SystemGMM? touse[p = SortByEqID[|arlevels? NT+1 \ SystemHeight : . \ NT|]] : touse, T)'
-	if (orthogonal & arlevels == 0) { // Get residuals in first differences for AR() test
+	if (orthogonal & arlevels == 0) {  // Get residuals in first differences for AR() test
 		wl = _Difference(Y0 - (X0 = X0[, keep]) * b, N, T, NT, Complete, 0)
 		pX = &_Difference(X0, N, T, NT, Complete, 0)
 		if (weights) {
@@ -1124,7 +1126,7 @@ void _ARTests	(real scalar arlevels, real scalar artests, real scalar onestepnon
 			wl = w = colshape(wl, T)'
 	} else {
 		if (SystemGMM) {
-			w = (*pe)[p] // get residuals subject to AR() test 
+			w = (*pe)[p]  // get residuals subject to AR() test 
 			pX = &X[p,]
 		} else {
 			w = *pe
@@ -1147,7 +1149,7 @@ void _ARTests	(real scalar arlevels, real scalar artests, real scalar onestepnon
 					_wt = weights? wt[|Subscripts|][|1\T|] : 1
 					wli = wl[,i] :* touse2[,i]
 					wHw = wHw + quadcross(wli, quadcross(H, _wt, wli))
-					psiw = quadcross(psit, _wt, wli) // DPD uses ortho dev residuals here
+					psiw = quadcross(psit, _wt, wli)  // DPD uses ortho dev residuals here
 					ZHw = ZHw + ((j_IV? quadcross(Z_IV[|Subscripts|], psiw) : J(0, 1, 0)) \ (j_GMM? quadcross(favorspeed()? Z_GMM[|Subscripts|] :
 							_MakeGMMinsts(N, T, NT, SystemHeight, orthogonal, RowsPerGroup, j_GMM, touse, GMMinsts, ZGMMnames, tsfmt, tmin, tdelta, i) :* touse[|Subscripts|], psiw) : J(0, 1, 0)))
 					Subscripts = Subscripts - SubscriptsStep
@@ -1160,7 +1162,7 @@ void _ARTests	(real scalar arlevels, real scalar artests, real scalar onestepnon
 					Subscripts = Subscripts - SubscriptsStep
 				}
 
-				}
+			}
 			tmp = quadcross(*pX, vec(wl))
 			ARp[lag] = 2 * normal(-abs(ARz[lag] = sum(sum_wwli) / sqrt(wHw + quadcross(tmp, (m2VZXA * ZHw + *pV * tmp)))))
 		}
@@ -1336,18 +1338,20 @@ real matrix _MakeGMMinsts(real scalar N, real scalar T, real scalar NT, real sca
 			SubscriptsInst[1,2] = SubscriptsInst[2,2] + 1
 
 			// If any of these instruments happens to be 0 for all included observations, try shifting it to other t's in the instrument matrix
-			if (SearchDir == 1) 
-				for (c=SubscriptsInst[1,2]; c<=SubscriptsInst[2,2]; c++)
-					for (; Lag<LagStop & !any(Z[,c] :& touse); Lag++) {
-						Z[|2,c \ .,c|] = Z[|1,c \ _SystemHeight-1, c|]
-						Z[_NT+1, c] = 0
-					}
-			else
-				for (c=SubscriptsInst[1,2]; c<=SubscriptsInst[2,2]; c++)
-					for (; Lag>LagStop & !any(Z[,c] :& touse); Lag--) {
-						Z[|1,c \ _SystemHeight-1, c|] = Z[|2,c \ .,c|]
-						Z[_SystemHeight, c] = 0
-					}
+      // As Manh Hoang Ba points out this code was effectively never executed because of line just above. Since it was an attempt to go the 
+      // extra mile for the user and fixing this bug now could change results, probably best not to fix
+// 			if (SearchDir == 1) 
+// 				for (c=SubscriptsInst[1,2]; c<=SubscriptsInst[2,2]; c++)
+// 					for (; Lag<LagStop & !any(Z[,c] :& touse); Lag++) {
+// 						Z[|2,c \ .,c|] = Z[|1,c \ _SystemHeight-1, c|]
+// 						Z[_NT+1, c] = 0
+// 					}
+// 			else
+// 				for (c=SubscriptsInst[1,2]; c<=SubscriptsInst[2,2]; c++)
+// 					for (; Lag>LagStop & !any(Z[,c] :& touse); Lag--) {
+// 						Z[|1,c \ _SystemHeight-1, c|] = Z[|2,c \ .,c|]
+// 						Z[_SystemHeight, c] = 0
+// 					}
 		}
 		GMM = GMM->next
 	}
